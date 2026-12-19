@@ -155,6 +155,34 @@ public static class Pure
         return $"E-ARGS: {key} phải là số nguyên";
     }
 
+    /// <summary>Số thực HỮU HẠN (từ chối NaN/Infinity và chuỗi); khoá vắng thì value = null.</summary>
+    public static string? GetDouble(JsonObject config, string key, out double? value)
+    {
+        value = null;
+        if (!config.TryGetPropertyValue(key, out var node) || node is null)
+        {
+            return null;
+        }
+
+        if (node is JsonValue v && v.TryGetValue<double>(out var d) && double.IsFinite(d))
+        {
+            value = d;
+            return null;
+        }
+
+        return $"E-ARGS: {key} phải là số hữu hạn";
+    }
+
+    /// <summary>
+    /// Tên block của kho MEP: Hệ-PK-Loại-Cỡ hoặc Hệ-ONG-Cỡ (hệ OG, NN, OD). Chỉ chữ, số, '-', '.', '_'; không đường dẫn,
+    /// không khoảng trắng. Kiểm hình dạng ở đây; có thật trong kho hay không thì do add-in tra KHO-BLOCK-MEP.dwg.
+    /// </summary>
+    public static bool IsKhoBlockName(string? name) =>
+        name is { Length: > 0 and <= 80 } && KhoName.IsMatch(name);
+
+    private static readonly System.Text.RegularExpressions.Regex KhoName =
+        new(@"^(OG|NN|OD)-(PK|ONG)-[A-Za-z0-9][A-Za-z0-9._-]*\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     public static string? GetBool(JsonObject config, string key, out bool? value)
     {
         value = null;

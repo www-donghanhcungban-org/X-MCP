@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from . import kho_block
 from .auth import Agent
 from .cad_bridge import Bridge, BridgeError
 from .store import Store
@@ -81,7 +82,14 @@ def prepare_preview(agent: Agent, command: str, config: dict[str, Any] | None) -
     require_write(agent)
     if not isinstance(command, str) or not _COMMAND.match(command):
         raise CadWriteError("command phải là tên lệnh (chữ, số, gạch dưới), tối đa 64 ký tự")
-    cfg = {k: v for k, v in (config or {}).items() if k.lower() != "dryrun"}
+    # `khoPath` không bao giờ lấy từ AI: add-in đọc DWG ở đường dẫn này, nên chỉ hub được quyết (xem dưới).
+    cfg = {k: v for k, v in (config or {}).items() if k.lower() not in ("dryrun", "khopath")}
+    if command == "block_insert":
+        name = cfg.get("name")
+        if not isinstance(name, str) or not kho_block.has_block(name.strip()):
+            raise CadWriteError("name phải là mã block có trong kho MEP (tra bằng cad_block_catalog)")
+        cfg["name"] = name.strip()
+        cfg["khoPath"] = str(kho_block.dwg_path())
     if (
         len(json.dumps(cfg, ensure_ascii=False).encode("utf-8")) > MAX_CONFIG_BYTES
     ):  # đếm byte, không đếm ký tự

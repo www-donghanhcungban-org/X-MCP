@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
 
 namespace Xmcp;
 
@@ -44,6 +46,11 @@ public static class Writes
             "entity_delete",
             "Xoá phần tử theo handle (tối đa 500) trong không gian mô hình/layout; từ chối nếu handle không thấy, nằm trong định nghĩa block hay ở layer khoá",
             Schema(("handles", "array"))),
+        (
+            "block_insert",
+            "Chèn block từ kho block MEP (tên Hệ-PK-Loại-Cỡ / Hệ-ONG-Cỡ, tra bằng cad_block_catalog) vào không gian mô hình tại x,y; "
+            + "nhập định nghĩa từ KHO-BLOCK-MEP.dwg nếu bản vẽ chưa có; đặt trên layer cùng tên block (tạo nếu chưa có); từ chối layer khoá",
+            Schema(("name", "string"), ("x", "number"), ("y", "number"), ("rotationDeg", "number"), ("scale", "number"), ("layer", "string"), ("colorIndex", "integer"))),
     ];
 
     private static JsonObject Schema(params (string Name, string Type)[] fields)
@@ -157,6 +164,7 @@ public static class Writes
                     "layer_create" => LayerCreate(config, db, tr, commit, expectedDigest),
                     "layer_set" => LayerSet(config, db, tr, commit, expectedDigest),
                     "entity_delete" => EntityDelete(config, db, tr, commit, expectedDigest),
+                    "block_insert" => BlockInsert(config, db, tr, commit, expectedDigest),
                     _ => TextReplace(config, db, tr, commit, expectedDigest),
                 };
             }
@@ -256,6 +264,193 @@ public static class Writes
         table.Add(record);
         tr.AddNewlyCreatedDBObject(record, true);
         return Done($"Đã tạo layer \"{name}\" (màu {color})", 1, [record.Handle.ToString()], digest);
+    }
+
+    private const string KhoFileName = "KHO-BLOCK-MEP.dwg";
+
+    /// <summary>Mở KHO-BLOCK-MEP.dwg chỉ đọc và tìm block <paramref name="name"/>. Gọi <c>Dispose</c> trên Db khi xong.</summary>
+    private static (Database? Db, ObjectId Id, string? Error) OpenKho(string khoPath, string name)
+    {
+        var src = new Database(false, true);
+        try
+        {
+            src.ReadDwgFile(khoPath, FileOpenMode.OpenForReadAndAllShare, true, "");
+            using var st = src.TransactionManager.StartOpenCloseTransaction();
+            var sbt = (BlockTable)st.GetObject(src.BlockTableId, OpenMode.ForRead);
+            if (!sbt.Has(name))
+            {
+                src.Dispose();
+                return (null, ObjectId.Null, $"E-BLOCK-NOT-IN-KHO: kho không có block \"{name}\" (tra cad_block_catalog)");
+            }
+
+            return (src, sbt[name], null);
+        }
+        catch (Autodesk.AutoCAD.Runtime.Exception ex)
+        {
+            src.Dispose();
+            return (null, ObjectId.Null, "E-KHO-READ: không đọc được kho block: " + ex.ErrorStatus);
+        }
+    }
+
+    private static string Num(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+    private static JsonObject BlockInsert(JsonObject config, Database db, Transaction tr, bool commit, string? expected)
+    {
+        var error = new[]
+        {
+            Pure.GetString(config, "name", out var rawName),
+            Pure.GetString(config, "khoPath", out var khoPath),
+            Pure.GetString(config, "layer", out var rawLayer),
+            Pure.GetDouble(config, "x", out var xv),
+            Pure.GetDouble(config, "y", out var yv),
+            Pure.GetDouble(config, "rotationDeg", out var rotv),
+            Pure.GetDouble(config, "scale", out var scalev),
+            Pure.GetInt(config, "colorIndex", out var colorv),
+        }.FirstOrDefault(e => e is not null);
+        if (error is not null)
+        {
+            return Failure(error);
+        }
+
+        var name = rawName?.Trim();
+        if (!Pure.IsKhoBlockName(name))
+        {
+            return Failure("E-BLOCK-NAME: name là tên block của kho MEP, dạng Hệ-PK-Loại-Cỡ hoặc Hệ-ONG-Cỡ (hệ OG, NN, OD)");
+        }
+
+        if (xv is null || yv is null)
+        {
+            return Failure("E-ARGS: x và y (toạ độ điểm chèn) bắt buộc");
+        }
+
+        var (x, y, rotation, scale, color) = (xv.Value, yv.Value, rotv ?? 0.0, scalev ?? 1.0, colorv ?? 7);
+        if (Math.Abs(x) > 1e9 || Math.Abs(y) > 1e9)
+        {
+            return Failure("E-ARGS: x, y vượt giới hạn ±1e9");
+        }
+
+        if (rotation is < -360 or > 360)
+        {
+            return Failure("E-ARGS: rotationDeg phải trong [-360, 360]");
+        }
+
+        if (scale is <= 0 or > 1000)
+        {
+            return Failure("E-ARGS: scale phải trong (0, 1000]");
+        }
+
+        if (color is < 1 or > 255)
+        {
+            return Failure("E-LAYER-COLOR: colorIndex phải từ 1 đến 255");
+        }
+
+        var layerName = (rawLayer ?? name!).Trim();
+        if (layerName.Length is 0 or > 255)
+        {
+            return Failure("E-LAYER-NAME: layer tối đa 255 ký tự");
+        }
+
+        try
+        {
+            SymbolUtilityServices.ValidateSymbolName(layerName, false);
+        }
+        catch (Autodesk.AutoCAD.Runtime.Exception)
+        {
+            return Failure("E-LAYER-NAME: tên layer chứa ký tự không hợp lệ");
+        }
+
+        var layers = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+        var layerNew = !layers.Has(layerName);
+        if (!layerNew)
+        {
+            var existing = (LayerTableRecord)tr.GetObject(layers[layerName], OpenMode.ForRead);
+            if (existing.IsLocked || existing.IsFrozen)
+            {
+                return Failure($"E-LAYER-LOCKED: layer \"{layerName}\" đang khoá hoặc đóng băng; mở khoá rồi thử lại");
+            }
+        }
+
+        var blocks = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+        var hasDefinition = blocks.Has(name!);
+        Database? source = null;
+        var sourceId = ObjectId.Null;
+        if (!hasDefinition)
+        {
+            // Định nghĩa block chỉ lấy từ KHO-BLOCK-MEP.dwg do hub chỉ định; đường dẫn lạ (khác tên file, UNC) bị từ chối.
+            if (string.IsNullOrEmpty(khoPath)
+                || !Path.IsPathRooted(khoPath)
+                || khoPath.StartsWith(@"\\", StringComparison.Ordinal)
+                || !string.Equals(Path.GetFileName(khoPath), KhoFileName, StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(khoPath))
+            {
+                return Failure($"E-KHO: bản vẽ chưa có block \"{name}\" và hub không cung cấp được {KhoFileName}");
+            }
+
+            var (db2, id2, openError) = OpenKho(khoPath, name!);
+            if (openError is not null)
+            {
+                return Failure(openError);
+            }
+
+            (source, sourceId) = (db2, id2);
+        }
+
+        using (source)
+        {
+            var digest = Pure.PlanDigest([
+                $"block_insert:{name}:{Num(x)}:{Num(y)}:{Num(rotation)}:{Num(scale)}:{layerName.ToUpperInvariant()}"
+                + $":{(layerNew ? "layer+" + color : "layer")}:{(hasDefinition ? "def" : "import")}",
+            ]);
+            if (Changed(digest, expected) is { } changed)
+            {
+                return changed;
+            }
+
+            var notes = new List<string>();
+            if (!hasDefinition)
+            {
+                notes.Add($"nhập định nghĩa block từ {KhoFileName}");
+            }
+
+            if (layerNew)
+            {
+                notes.Add($"tạo layer \"{layerName}\" (màu {color})");
+            }
+
+            var where = $"({Num(x)}, {Num(y)}), xoay {Num(rotation)}°, tỉ lệ {Num(scale)}, layer \"{layerName}\"";
+            var tail = notes.Count > 0 ? "; " + string.Join("; ", notes) : "";
+            if (!commit)
+            {
+                return Done($"Sẽ chèn block \"{name}\" tại {where}{tail}", 1, [], digest);
+            }
+
+            if (layerNew)
+            {
+                layers.UpgradeOpen();
+                var record = new LayerTableRecord { Name = layerName, Color = Color.FromColorIndex(ColorMethod.ByAci, (short)color) };
+                layers.Add(record);
+                tr.AddNewlyCreatedDBObject(record, true);
+            }
+
+            var definitionId = hasDefinition ? blocks[name!] : ObjectId.Null;
+            if (!hasDefinition)
+            {
+                var map = new IdMapping();
+                db.WblockCloneObjects(new ObjectIdCollection { sourceId }, db.BlockTableId, map, DuplicateRecordCloning.Ignore, false);
+                definitionId = map[sourceId].Value;
+            }
+
+            var modelSpace = (BlockTableRecord)tr.GetObject(blocks[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+            var reference = new BlockReference(new Point3d(x, y, 0), definitionId)
+            {
+                Layer = layerName,
+                Rotation = rotation * Math.PI / 180.0,
+                ScaleFactors = new Scale3d(scale),
+            };
+            modelSpace.AppendEntity(reference);
+            tr.AddNewlyCreatedDBObject(reference, true);
+            return Done($"Đã chèn block \"{name}\" tại {where}{tail}", 1, [reference.Handle.ToString()], digest);
+        }
     }
 
     private static JsonObject LayerSet(JsonObject config, Database db, Transaction tr, bool commit, string? expected)

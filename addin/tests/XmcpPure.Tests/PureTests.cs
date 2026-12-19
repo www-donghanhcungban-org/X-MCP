@@ -163,6 +163,45 @@ public class ArgsTests
     }
 
     [Fact]
+    public void DoubleMustBeFiniteNumber()
+    {
+        Assert.Null(Pure.GetDouble(Obj("""{"x":1.5}"""), "x", out var x));
+        Assert.Equal(1.5, x);
+        Assert.Null(Pure.GetDouble(Obj("""{"x":-3}"""), "x", out var n)); // số nguyên cũng là số thực
+        Assert.Equal(-3.0, n);
+        Assert.Null(Pure.GetDouble(Obj("""{}"""), "x", out var none));
+        Assert.Null(none);
+        Assert.StartsWith("E-ARGS", Pure.GetDouble(Obj("""{"x":"1"}"""), "x", out _));
+        Assert.StartsWith("E-ARGS", Pure.GetDouble(Obj("""{"x":true}"""), "x", out _));
+        Assert.StartsWith("E-ARGS", Pure.GetDouble(Obj("""{"x":1e999}"""), "x", out _)); // tràn thành Infinity
+    }
+
+    [Theory]
+    [InlineData("OG-ONG-W150")]
+    [InlineData("OG-PK-CO90-W400")]
+    [InlineData("NN-PK-NOI")]
+    [InlineData("OD-ONG-D15.9")]
+    public void AcceptsKhoBlockNames(string name) => Assert.True(Pure.IsKhoBlockName(name));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("OG-ONG")]
+    [InlineData("XX-PK-NOI")]
+    [InlineData("OG-PK-")]
+    [InlineData("OG-PK--x")]
+    [InlineData("../OG-PK-NOI")]
+    [InlineData("OG-PK-NOI\\x")]
+    [InlineData("OG-PK-NOI x")]
+    [InlineData("og-pk-noi")]
+    [InlineData("OG-PK-NOI\n")] // `$` của .NET khớp trước dấu xuống dòng cuối; phải dùng \z
+    public void RejectsOtherNames(string? name) => Assert.False(Pure.IsKhoBlockName(name));
+
+    [Fact]
+    public void KhoBlockNameLengthIsBounded() =>
+        Assert.False(Pure.IsKhoBlockName("OG-PK-" + new string('A', 80)));
+
+    [Fact]
     public void DuplicateKeysAreRejectedAtParseTime()
     {
         Assert.Throws<System.Text.Json.JsonException>(() => Pure.ParseObject("""{"a":1,"a":2}"""));

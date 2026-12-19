@@ -10,6 +10,10 @@ nếu không thì dự phòng bằng bridge của Dhcb-Tools (`XMCP_CAD_BRIDGE=a
   - `layer_create`: tạo layer mới, không sửa layer có sẵn.
   - `layer_set`: đổi tắt/đóng băng/khoá/màu của layer đã có (từ chối layer xref và việc đóng băng layer hiện hành).
   - `text_replace`: thay chuỗi trong TEXT/MTEXT không gian mô hình, bỏ qua layer khoá, tối đa 5000 phần tử.
+  - `block_insert`: chèn block từ kho block MEP (`name` dạng Hệ-PK-Loại-Cỡ / Hệ-ONG-Cỡ, `x`, `y`, tuỳ chọn `rotationDeg`, `scale`,
+    `layer`, `colorIndex`) vào không gian mô hình; nhập định nghĩa từ `KHO-BLOCK-MEP.dwg` nếu bản vẽ chưa có, tạo layer cùng tên block nếu
+    chưa có, từ chối layer khoá/đóng băng. Đường dẫn kho do hub điền (add-in chỉ nhận file tên `KHO-BLOCK-MEP.dwg`, không nhận UNC).
+    Đã chạy thật: `docs/bang-chung/giai-doan-4/block-insert-that.md`.
   - `entity_delete`: xoá theo handle (tối đa 500); từ chối cả lệnh nếu có handle không thấy hoặc ở layer khoá.
   Mặc định `dryRun`: chỉ tính và cấp `previewToken`. Ghi thật cần token còn hạn 10 phút, dùng **một lần** (tiêu thụ trước khi
   ghi), khớp lệnh + cấu hình + tài liệu của lần xem trước; ghi trong một giao dịch, lỗi thì huỷ cả giao dịch.

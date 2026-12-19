@@ -42,6 +42,11 @@ def load_rules() -> dict[str, Any]:
     return data
 
 
+def has_block(code: str) -> bool:
+    """`code` có đúng là mã (`ma`) của một block trong danh mục không (so khớp chính xác, phân biệt hoa thường)."""
+    return any(isinstance(i, dict) and i.get("ma") == code for i in load_catalog()["danh_muc"])
+
+
 def _haystack(item: dict[str, Any]) -> str:
     return " ".join(str(item.get(k, "")) for k in ("ma", "ten", "co", "nhan_dien", "nhom")).lower()
 
